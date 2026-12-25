@@ -1,0 +1,10 @@
+<!doctype html>
+<html><body>
+<h1>Acme Sync troubleshooting (fictional example)</h1>
+<h2>Error E42: sync stopped</h2>
+<p>E42 means the access token expired. Run <code>acme-sync login --refresh</code>, then
+<code>acme-sync resume</code>. If it returns within an hour, check that the system clock is correct.</p>
+<h2>Network requirements</h2>
+<p>Allow outbound HTTPS on port 443 to *.sync.example.com. Proxies are set with the
+ACME_PROXY environment variable.</p>
+</body></html>

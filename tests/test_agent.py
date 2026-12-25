@@ -1,0 +1,167 @@
+import hashlib
+import shutil
+from types import SimpleNamespace as NS
+
+import pytest
+from docx import Document
+from fpdf import FPDF
+from langchain_core.embeddings import Embeddings
+
+from ragagent import config, escalations
+from ragagent.agent import RagAgent
+from ragagent.knowledge import KnowledgeBase
+from ragagent.loaders import load_sections
+
+
+class BagOfWords(Embeddings):
+    """Offline stand-in for the real embedding model."""
+
+    def embed_query(self, text):
+        vector = [0.0] * 256
+        for word in text.lower().split():
+            vector[hashlib.md5(word.strip(".,").encode()).digest()[0]] += 1.0
+        norm = sum(v * v for v in vector) ** 0.5 or 1.0
+        return [v / norm for v in vector]
+
+    def embed_documents(self, texts):
+        return [self.embed_query(t) for t in texts]
+
+
+@pytest.fixture(autouse=True)
+def escalation_log(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ESCALATIONS_FILE", tmp_path / "escalations.jsonl")
+
+
+@pytest.fixture
+def docs(tmp_path):
+    folder = tmp_path / "docs"
+    shutil.copytree(config.ROOT / "examples", folder)
+    pdf = FPDF()
+    for text in ("Welcome to the manual", "Warranty lasts eighteen months"):
+        pdf.add_page()
+        pdf.set_font("Helvetica", size=12)
+        pdf.cell(0, 10, text)
+    pdf.output(str(folder / "manual.pdf"))
+    word = Document()
+    word.add_heading("Shipping", 1)
+    word.add_paragraph("Parcels leave the depot daily.")
+    table = word.add_table(rows=1, cols=2)
+    table.cell(0, 0).text, table.cell(0, 1).text = "Express", "2 days"
+    word.save(str(folder / "shipping.docx"))
+    (folder / "broken.pdf").write_bytes(b"not a pdf")
+    return folder
+
+
+@pytest.fixture
+def kb(docs, tmp_path):
+    return KnowledgeBase.build(docs, tmp_path / "index", BagOfWords())
+
+
+def test_every_format_is_split_into_citable_sections(kb):
+    assert "eighteen months" in kb.read_section("manual.pdf", "p.2")
+    assert "Express | 2 days" in kb.read_section("shipping.docx", "Shipping")
+    assert "14 days" in kb.read_section("billing_faq.md", "Refunds")
+    assert "acme-sync resume" in kb.read_section("troubleshooting.html", "Error E42: sync stopped")
+
+
+def test_code_comments_are_not_headings_and_duplicates_are_kept(tmp_path):
+    path = tmp_path / "a.md"
+    path.write_text("# Setup\n```\n# comment\n```\n# Setup\nsecond")
+    sections = load_sections(path)
+    assert list(sections) == ["Setup", "Setup #2"]
+    assert "# comment" in sections["Setup"]
+
+
+def test_search_labels_source(kb):
+    assert "[manual.pdf, p.2]" in kb.search("Warranty lasts eighteen months", k=1)
+
+
+def test_broken_file_is_skipped_not_fatal(kb):
+    assert len(kb.skipped) == 1 and kb.skipped[0].startswith("broken.pdf")
+
+
+def test_index_is_reused_until_documents_change(kb, docs, tmp_path, monkeypatch):
+    calls = []
+    real = load_sections
+    monkeypatch.setattr("ragagent.knowledge.load_sections", lambda p: calls.append(p) or real(p))
+    KnowledgeBase.build(docs, tmp_path / "index", BagOfWords())
+    assert calls == []
+    (docs / "new.txt").write_text("Fresh text")
+    again = KnowledgeBase.build(docs, tmp_path / "index", BagOfWords())
+    assert calls and "new.txt" in again.sections
+
+
+def test_empty_folder(tmp_path):
+    kb = KnowledgeBase.build(tmp_path / "none", tmp_path / "index", BagOfWords())
+    assert "No documentation" in kb.search("anything")
+
+
+class FakeStream:
+    def __init__(self, response):
+        self.response = response
+        self.text_stream = [b.text for b in response.content if b.type == "text"]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def get_final_message(self):
+        return self.response
+
+
+def fake_client(*responses):
+    queue = list(responses)
+    stream = lambda **kwargs: FakeStream(queue.pop(0))
+    return NS(beta=NS(messages=NS(stream=stream)))
+
+
+def tool_call(name, tool_input):
+    block = NS(type="tool_use", id="t1", name=name, input=tool_input)
+    return NS(stop_reason="tool_use", content=[block])
+
+
+def final(text):
+    return NS(stop_reason="end_turn", content=[NS(type="text", text=text)])
+
+
+def test_agent_runs_tool_then_answers(kb):
+    client = fake_client(tool_call("search_documents", {"query": "Refunds"}), final("14 days"))
+    agent = RagAgent(kb, client)
+    events = list(agent.ask("Can I get a refund?"))
+    assert ("text", "14 days") in events
+    result = agent.messages[2]["content"][0]
+    assert not result["is_error"] and "billing_faq.md" in result["content"]
+
+
+def test_bad_tool_input_is_reported_to_model(kb):
+    client = fake_client(
+        tool_call("read_section", {"source": "manual.pdf", "section": "p.99"}), final("ok")
+    )
+    agent = RagAgent(kb, client)
+    list(agent.ask("page 99"))
+    assert agent.messages[2]["content"][0]["is_error"]
+
+
+def test_failed_turn_is_removed_from_memory(kb):
+    client = fake_client(NS(stop_reason="max_tokens", content=[]))
+    agent = RagAgent(kb, client)
+    with pytest.raises(RuntimeError):
+        list(agent.ask("hi"))
+    assert agent.messages == []
+
+
+def test_escalation_is_logged_with_the_question(kb):
+    call = {"summary": "Wants a refund", "reason": "account_action"}
+    agent = RagAgent(kb, fake_client(tool_call("escalate_to_human", call), final("ok")))
+    list(agent.ask("Refund me"))
+    assert not agent.messages[2]["content"][0]["is_error"]
+    assert escalations.read_all()[0]["question"] == "Refund me"
+
+
+def test_switching_index_keeps_conversation(kb):
+    agent = RagAgent(kb, fake_client(final("hello")))
+    list(agent.ask("hi"))
+    agent.use(kb)
+    assert len(agent.messages) == 2

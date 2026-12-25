@@ -1,0 +1,11 @@
+.venv/
+.env
+.index/
+.pytest_cache/
+__pycache__/
+.DS_Store
+.claude/
+# Your documentation and customer questions stay out of git by default.
+docs/*
+!docs/.gitkeep
+escalations.jsonl
