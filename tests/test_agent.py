@@ -5,10 +5,11 @@ from types import SimpleNamespace as NS
 import pytest
 from docx import Document
 from fpdf import FPDF
+from google.genai import types
 from langchain_core.embeddings import Embeddings
 
 from ragagent import config, escalations
-from ragagent.agent import RagAgent
+from ragagent.agent import RagAgent, declare
 from ragagent.knowledge import KnowledgeBase
 from ragagent.loaders import load_sections
 
@@ -96,34 +97,29 @@ def test_empty_folder(tmp_path):
     assert "No documentation" in kb.search("anything")
 
 
-class FakeStream:
-    def __init__(self, response):
-        self.response = response
-        self.text_stream = [b.text for b in response.content if b.type == "text"]
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-    def get_final_message(self):
-        return self.response
+def reply(*parts, finish="STOP"):
+    content = types.Content(role="model", parts=list(parts))
+    return [types.GenerateContentResponse(
+        candidates=[types.Candidate(content=content, finish_reason=finish)]
+    )]
 
 
 def fake_client(*responses):
     queue = list(responses)
-    stream = lambda **kwargs: FakeStream(queue.pop(0))
-    return NS(beta=NS(messages=NS(stream=stream)))
+    return NS(models=NS(generate_content_stream=lambda **kwargs: queue.pop(0)))
 
 
-def tool_call(name, tool_input):
-    block = NS(type="tool_use", id="t1", name=name, input=tool_input)
-    return NS(stop_reason="tool_use", content=[block])
+def tool_call(name, args):
+    call = types.FunctionCall(id="t1", name=name, args=args)
+    return reply(types.Part(function_call=call, thought_signature=b"sig"))
 
 
 def final(text):
-    return NS(stop_reason="end_turn", content=[NS(type="text", text=text)])
+    return reply(types.Part(text="hidden", thought=True), types.Part(text=text))
+
+
+def tool_response(agent):
+    return agent.messages[2].parts[0].function_response
 
 
 def test_agent_runs_tool_then_answers(kb):
@@ -131,8 +127,10 @@ def test_agent_runs_tool_then_answers(kb):
     agent = RagAgent(kb, client)
     events = list(agent.ask("Can I get a refund?"))
     assert ("text", "14 days") in events
-    result = agent.messages[2]["content"][0]
-    assert not result["is_error"] and "billing_faq.md" in result["content"]
+    assert ("text", "hidden") not in events
+    assert "billing_faq.md" in tool_response(agent).response["output"]
+    assert tool_response(agent).id == "t1"
+    assert agent.messages[1].parts[0].thought_signature == b"sig"
 
 
 def test_bad_tool_input_is_reported_to_model(kb):
@@ -141,11 +139,12 @@ def test_bad_tool_input_is_reported_to_model(kb):
     )
     agent = RagAgent(kb, client)
     list(agent.ask("page 99"))
-    assert agent.messages[2]["content"][0]["is_error"]
+    assert "error" in tool_response(agent).response
 
 
-def test_failed_turn_is_removed_from_memory(kb):
-    client = fake_client(NS(stop_reason="max_tokens", content=[]))
+@pytest.mark.parametrize("broken", [reply(finish="MAX_TOKENS"), reply(), []])
+def test_failed_turn_is_removed_from_memory(kb, broken):
+    client = fake_client(broken)
     agent = RagAgent(kb, client)
     with pytest.raises(RuntimeError):
         list(agent.ask("hi"))
@@ -156,7 +155,7 @@ def test_escalation_is_logged_with_the_question(kb):
     call = {"summary": "Wants a refund", "reason": "account_action"}
     agent = RagAgent(kb, fake_client(tool_call("escalate_to_human", call), final("ok")))
     list(agent.ask("Refund me"))
-    assert not agent.messages[2]["content"][0]["is_error"]
+    assert "output" in tool_response(agent).response
     assert escalations.read_all()[0]["question"] == "Refund me"
 
 
@@ -165,3 +164,18 @@ def test_switching_index_keeps_conversation(kb):
     list(agent.ask("hi"))
     agent.use(kb)
     assert len(agent.messages) == 2
+
+
+def test_tool_declarations_describe_their_inputs(kb):
+    tools = {d.name: d for d in declare(RagAgent(kb, fake_client()).tools).function_declarations}
+    schema = tools["escalate_to_human"].parameters_json_schema
+    assert schema["required"] == ["summary", "reason"]
+    assert "account_action" in schema["properties"]["reason"]["enum"]
+    assert all(d.description for d in tools.values())
+
+
+def test_wrong_argument_type_is_reported_to_model(kb):
+    call = tool_call("escalate_to_human", {"summary": "x", "reason": "made_up"})
+    agent = RagAgent(kb, fake_client(call, final("ok")))
+    list(agent.ask("hi"))
+    assert "error" in tool_response(agent).response and escalations.read_all() == []

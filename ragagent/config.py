@@ -5,9 +5,6 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
-if not os.environ.get("ANTHROPIC_API_KEY"):
-    # A blank line copied from .env.example must not hide an `ant auth login` sign-in.
-    os.environ.pop("ANTHROPIC_API_KEY", None)
 
 COMPANY_NAME = os.environ.get("COMPANY_NAME") or "our company"
 SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT") or "our support team"
@@ -16,9 +13,9 @@ DOCS_DIR = ROOT / "docs"
 INDEX_DIR = ROOT / ".index"
 ESCALATIONS_FILE = ROOT / "escalations.jsonl"
 
-MODEL = "claude-opus-5-6"
-EFFORT = "medium"          # low | medium | high | xhigh | max
-MAX_TOKENS = 64000
+MODEL = "gemini-3.8-flash"
+THINKING_LEVEL = "medium"  # low | medium | high
+MAX_OUTPUT_TOKENS = 16000  # includes thinking
 MAX_TOOL_ROUNDS = 8
 MAX_QUESTION_CHARS = 4000
 

@@ -1,10 +1,12 @@
-import anthropic
+import os
 
 from ragagent.agent import RagAgent
 from ragagent.knowledge import KnowledgeBase
 
 
 def main() -> None:
+    if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")):
+        raise SystemExit("Set GEMINI_API_KEY in .env first. See README.md.")
     print("Indexing documents...")
     kb = KnowledgeBase.build()
     print(kb.list_documents())
@@ -26,7 +28,7 @@ def main() -> None:
                 else:
                     print(value, end="", flush=True)
             print()
-        except (anthropic.APIError, RuntimeError, ValueError, TypeError) as error:
+        except Exception as error:  # show it and keep the chat open
             print(f"\nError: {error}")
 
 
