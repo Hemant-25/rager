@@ -12,7 +12,9 @@ from langchain_core.vectorstores import InMemoryVectorStore
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
 from . import config
-from .loaders import LOADERS, load_sections
+from .loaders import LOADERS, load_sections, source_url, title_of
+
+INDEX_VERSION = 3  # raise it when loading or chunking changes, to rebuild saved indexes
 
 
 class LocalEmbeddings(Embeddings):
@@ -44,7 +46,7 @@ def find_documents(docs_dir: Path) -> list[Path]:
 def fingerprint(docs_dir: Path = config.DOCS_DIR) -> str:
     """Changes whenever a document or an indexing setting changes."""
     h = hashlib.sha256()
-    settings = (config.EMBEDDING_MODEL, config.CHUNK_SIZE, config.CHUNK_OVERLAP, config.MAX_SECTION_CHARS)
+    settings = (INDEX_VERSION, config.EMBEDDING_MODEL, config.CHUNK_SIZE, config.CHUNK_OVERLAP, config.MAX_SECTION_CHARS)
     h.update(repr(settings).encode())
     for path in find_documents(docs_dir):
         h.update(path.relative_to(docs_dir).as_posix().encode())
@@ -80,7 +82,7 @@ class KnowledgeBase:
         sections: dict[str, dict[str, str]] = {}
         skipped: list[str] = []
         for path in find_documents(docs_dir):
-            name = path.relative_to(docs_dir).as_posix()
+            name = source_url(path) or path.relative_to(docs_dir).as_posix()
             try:
                 loaded = load_sections(path)
             except Exception as error:  # one broken file must not block the rest
@@ -99,6 +101,12 @@ class KnowledgeBase:
         chunks = RecursiveCharacterTextSplitter(
             chunk_size=config.CHUNK_SIZE, chunk_overlap=config.CHUNK_OVERLAP
         ).split_documents(documents)
+        # Name the document in every chunk: a section called "Procedure" means little alone.
+        for chunk in chunks:
+            name, label = chunk.metadata["source"], chunk.metadata["section"]
+            title = title_of(name, sections[name])
+            heading = title if label == title else f"{title} > {label}"
+            chunk.page_content = f"{heading}\n{chunk.page_content}"
         store = InMemoryVectorStore.from_documents(chunks, embeddings) if chunks else None
 
         # Write then rename, so the customer app never reads a half-written index.
@@ -124,6 +132,10 @@ class KnowledgeBase:
     def list_documents(self) -> str:
         if not self.sections:
             return "No documentation has been added yet."
+        if len(self.sections) > 20:  # an imported site: titles are enough
+            lines = [f"{name}: {title_of(name, parts)}" for name, parts in self.sections.items()]
+            more = [f"...and {len(lines) - 200} more. Use search."] if len(lines) > 200 else []
+            return "\n".join(lines[:200] + more)
         return "\n".join(
             f"{name}: {', '.join(list(parts)[:40])}{', ...' if len(parts) > 40 else ''}"
             for name, parts in self.sections.items()

@@ -7,5 +7,6 @@ numpy
 pypdf
 python-docx>=1.1
 beautifulsoup4
+requests
 streamlit
 python-dotenv

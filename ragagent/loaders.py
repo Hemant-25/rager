@@ -39,18 +39,55 @@ def _markdown(path: Path) -> Sections:
     return _group(items)
 
 
+def source_marker(url: str) -> bytes:
+    return f"<!-- rager-source: {url} -->\n".encode()
+
+
+def source_url(path: Path) -> str | None:
+    """The web address an imported page came from."""
+    if path.suffix.lower() not in (".html", ".htm"):
+        return None
+    with path.open("rb") as file:
+        found = re.match(rb"<!-- rager-source: (\S+) -->", file.readline(4096))
+    return found[1].decode() if found else None
+
+
 def _html(path: Path) -> Sections:
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, NavigableString
 
     soup = BeautifulSoup(path.read_bytes(), "html.parser")
     for tag in soup(["script", "style", "nav", "footer", "noscript", "template"]):
         tag.decompose()
+    # Prefer the article itself over menus and page furniture.
+    page = soup.body or soup
+    for candidate in (soup.find("article"), soup.find("main"), soup.find(attrs={"role": "main"})):
+        if candidate and len(candidate.get_text(strip=True)) >= 200:
+            page = candidate
+            break
+    main_heading = soup.find("h1") or soup.title
+    if main_heading and not page.find("h1"):  # the title often sits outside the article
+        heading = soup.new_tag("h1")
+        heading.string = main_heading.get_text(" ", strip=True)
+        page.insert(0, heading)
+
     headings = {}
-    for i, tag in enumerate(soup.find_all(["h1", "h2", "h3", "h4"])):
+    for i, tag in enumerate(page.find_all(["h1", "h2", "h3", "h4"])):
         marker = f"\x00{i}\x00"
-        headings[marker] = tag.get_text(" ", strip=True)
+        headings[marker] = " ".join(tag.get_text(" ").split())
         tag.replace_with(f"\n{marker}\n")
-    lines = [line.strip() for line in (soup.body or soup).get_text("\n").splitlines()]
+    # Break lines only at block elements, so "run <code>x</code> now" stays one line.
+    for text in page.find_all(string=True):
+        if "\x00" not in text and not text.find_parent("pre"):
+            text.replace_with(NavigableString(re.sub(r"\s+", " ", text)))
+    for cell in page.find_all(["td", "th"]):
+        cell.append(" | ")
+    for block in page.find_all(["p", "div", "li", "tr", "pre", "br", "dt", "dd", "section", "table"]):
+        if block.name == "br":
+            block.replace_with("\n")
+        elif not (block.name in ("p", "div") and block.find_parent(["td", "th"])):
+            block.insert(0, "\n")
+            block.append("\n")
+    lines = [line.strip() for line in page.get_text().splitlines()]
     return _group([(line in headings, headings.get(line, line)) for line in lines if line])
 
 
@@ -80,6 +117,14 @@ LOADERS = {
     ".pdf": _pdf, ".docx": _docx, ".txt": _text,
     ".md": _markdown, ".markdown": _markdown, ".html": _html, ".htm": _html,
 }
+
+
+def title_of(name: str, sections: dict[str, str]) -> str:
+    """The first heading, or the file name for formats without headings."""
+    first = next((s for s in sections if s != "Introduction"), "")
+    if not first or re.match(r"p\.\d+|Text\b", first):
+        return Path(name).stem
+    return first
 
 
 def load_sections(path: Path) -> dict[str, str]:
