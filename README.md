@@ -4,7 +4,7 @@ Give it your technical or non-technical documentation and it answers customer qu
 Gemini searches the docs, reads full sections when needed and cites its source. When the docs
 don't have the answer, it says so, points the customer to your support contact and logs the question.
 
-Reads PDF, Word (`.docx`), Markdown, HTML and plain text.
+Reads PDF, Word (`.docx`), Markdown, HTML and plain text, and can import pages from a documentation website.
 
 ## Set up
 
@@ -29,6 +29,16 @@ To try it with fictional docs: `cp examples/* docs/` (remove them before real us
 | `streamlit run admin.py --server.address localhost --server.port 8502` | Your team: add docs, see unresolved questions |
 | `python cli.py` | Testing in a terminal; shows each tool call |
 
+To import from a website, use the "Import a website" tab in the admin page, or:
+
+```bash
+python -m ragagent.website https://docs.example.com/guide/index.html --topic "backup schedule" --limit 50
+```
+
+It takes pages in the same folder as the address, from the site's sitemap or by following links, and
+obeys `robots.txt`. Pages are saved in `docs/web/`; delete a file there to remove it. Import again to
+refresh. Pages that only appear with JavaScript are skipped. Only import content you may use.
+
 You can also copy files straight into `docs/`. The chat picks up changes on its own. The first run
 downloads the embedding model (about 90 MB).
 
@@ -39,6 +49,7 @@ downloads the embedding model (about 90 MB).
 
 - `ragagent/agent.py`: support instructions, tools and the agent loop
 - `ragagent/loaders.py`: file formats
+- `ragagent/website.py`: website import
 - `ragagent/knowledge.py`: indexing and search
 - `ragagent/config.py`: model and search settings
 

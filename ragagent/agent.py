@@ -22,7 +22,8 @@ usually need several searches.
 Accuracy: customers act on what you say, so state only what the documentation supports. Do \
 not fill gaps with general knowledge or guesses, and never invent prices, dates, limits, \
 steps or promises. Cite the source of each key fact as [file, section], as shown in tool \
-results. If documents disagree, say so and escalate.
+results. When the source is a web address, cite it as a link instead: [section](address). \
+If documents disagree, say so and escalate.
 
 Escalating: use escalate_to_human when the documentation does not answer the question, when \
 the customer asks for a person, or when the request needs someone to look at or change their \
@@ -68,7 +69,7 @@ def make_tools(kb: KnowledgeBase, escalate: Callable[[str, str], None]) -> dict[
 
     @validate_call
     def read_section(
-        source: Annotated[str, Field(description="File name exactly as shown in search results.")],
+        source: Annotated[str, Field(description="File name or web address exactly as shown in search results.")],
         section: Annotated[
             str, Field(description="Section label exactly as shown in search results, such as p.4.")
         ],
