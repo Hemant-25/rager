@@ -43,8 +43,15 @@ def source_marker(url: str) -> bytes:
     return f"<!-- rager-source: {url} -->\n".encode()
 
 
+def link_file(path: Path) -> Path:
+    """Beside an imported file, holds the address it came from."""
+    return path.with_name(path.name + ".url")
+
+
 def source_url(path: Path) -> str | None:
-    """The web address an imported page came from."""
+    """The address an imported document came from."""
+    if link_file(path).exists():
+        return link_file(path).read_text().strip()
     if path.suffix.lower() not in (".html", ".htm"):
         return None
     with path.open("rb") as file:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from langchain_core.documents import Document
@@ -14,7 +15,7 @@ from langchain_text_splitters import RecursiveCharacterTextSplitter
 from . import config
 from .loaders import LOADERS, load_sections, source_url, title_of
 
-INDEX_VERSION = 3  # raise it when loading or chunking changes, to rebuild saved indexes
+INDEX_VERSION = 4  # raise it when loading or chunking changes, to rebuild saved indexes
 
 
 class LocalEmbeddings(Embeddings):
@@ -54,9 +55,19 @@ def fingerprint(docs_dir: Path = config.DOCS_DIR) -> str:
     return h.hexdigest()
 
 
+@dataclass(frozen=True)
+class Passage:
+    source: str   # file name or web address
+    section: str
+    title: str    # document title
+    link: str     # where to open it, or ""
+    text: str
+
+
 class KnowledgeBase:
-    def __init__(self, store, sections: dict[str, dict[str, str]], skipped: list[str]):
+    def __init__(self, store, sections: dict[str, dict[str, str]], links: dict[str, str], skipped: list[str]):
         self.store = store
+        self.links = links        # file name -> address it came from
         self.sections = sections  # file name -> {section label: text}
         self.skipped = skipped    # unreadable files and files without text
 
@@ -77,12 +88,15 @@ class KnowledgeBase:
             meta = json.loads(meta_path.read_text())
             if meta.get("fingerprint") == current:
                 store = InMemoryVectorStore.load(str(vectors_path), embeddings) if meta["sections"] else None
-                return cls(store, meta["sections"], meta["skipped"])
+                return cls(store, meta["sections"], meta["links"], meta["skipped"])
 
         sections: dict[str, dict[str, str]] = {}
+        links: dict[str, str] = {}
         skipped: list[str] = []
         for path in find_documents(docs_dir):
-            name = source_url(path) or path.relative_to(docs_dir).as_posix()
+            name, link = path.relative_to(docs_dir).as_posix(), source_url(path)
+            if link and path.suffix.lower() in (".html", ".htm"):
+                name = link  # clearer than the file name a web page was saved under
             try:
                 loaded = load_sections(path)
             except Exception as error:  # one broken file must not block the rest
@@ -90,6 +104,8 @@ class KnowledgeBase:
                 continue
             if loaded:
                 sections[name] = loaded
+                if link:
+                    links[name] = link
             else:
                 skipped.append(f"{name} (no text found; a scanned PDF needs OCR first)")
 
@@ -116,18 +132,22 @@ class KnowledgeBase:
             store.dump(str(temporary))
             temporary.replace(vectors_path)
         temporary.write_text(
-            json.dumps({"fingerprint": current, "sections": sections, "skipped": skipped})
+            json.dumps({"fingerprint": current, "sections": sections, "links": links, "skipped": skipped})
         )
         temporary.replace(meta_path)
-        return cls(store, sections, skipped)
+        return cls(store, sections, links, skipped)
 
-    def search(self, query: str, k: int = 5) -> str:
+    def _passage(self, source: str, section: str, text: str) -> Passage:
+        link = self.links.get(source, "")
+        if link.lower().endswith(".pdf") and section.startswith("p."):
+            link += f"#page={section.split()[0][2:]}"
+        return Passage(source, section, title_of(source, self.sections[source]), link, text)
+
+    def search(self, query: str, k: int = 5) -> list[Passage]:
         if not self.store:
-            return "No documentation has been added yet."
+            return []
         hits = self.store.similarity_search(query, k=max(1, min(k, 10)))
-        return "\n\n".join(
-            f"[{d.metadata['source']}, {d.metadata['section']}]\n{d.page_content}" for d in hits
-        )
+        return [self._passage(d.metadata["source"], d.metadata["section"], d.page_content) for d in hits]
 
     def list_documents(self) -> str:
         if not self.sections:
@@ -141,9 +161,9 @@ class KnowledgeBase:
             for name, parts in self.sections.items()
         )
 
-    def read_section(self, source: str, section: str) -> str:
+    def read_section(self, source: str, section: str) -> Passage:
         if source not in self.sections:
             raise ValueError(f"Unknown document {source!r}. Call list_documents first.")
         if section not in self.sections[source]:
             raise ValueError(f"No section {section!r} in {source}. Use a label from search results.")
-        return f"[{source}, {section}]\n{self.sections[source][section]}"
+        return self._passage(source, section, self.sections[source][section])

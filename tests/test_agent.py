@@ -9,7 +9,7 @@ from google.genai import types
 from langchain_core.embeddings import Embeddings
 
 from ragagent import config, escalations
-from ragagent.agent import RagAgent, declare
+from ragagent.agent import RagAgent, cited_numbers, declare
 from ragagent.knowledge import KnowledgeBase
 from ragagent.loaders import load_sections
 
@@ -59,10 +59,10 @@ def kb(docs, tmp_path):
 
 
 def test_every_format_is_split_into_citable_sections(kb):
-    assert "eighteen months" in kb.read_section("manual.pdf", "p.2")
-    assert "Express | 2 days" in kb.read_section("shipping.docx", "Shipping")
-    assert "14 days" in kb.read_section("billing_faq.md", "Refunds")
-    assert "acme-sync resume" in kb.read_section("troubleshooting.html", "Error E42: sync stopped")
+    assert "eighteen months" in kb.read_section("manual.pdf", "p.2").text
+    assert "Express | 2 days" in kb.read_section("shipping.docx", "Shipping").text
+    assert "14 days" in kb.read_section("billing_faq.md", "Refunds").text
+    assert "acme-sync resume" in kb.read_section("troubleshooting.html", "Error E42: sync stopped").text
 
 
 def test_code_comments_are_not_headings_and_duplicates_are_kept(tmp_path):
@@ -74,7 +74,8 @@ def test_code_comments_are_not_headings_and_duplicates_are_kept(tmp_path):
 
 
 def test_search_labels_source(kb):
-    assert "[manual.pdf, p.2]" in kb.search("Warranty lasts eighteen months", k=1)
+    (hit,) = kb.search("Warranty lasts eighteen months", k=1)
+    assert (hit.source, hit.section) == ("manual.pdf", "p.2")
 
 
 def test_broken_file_is_skipped_not_fatal(kb):
@@ -94,7 +95,7 @@ def test_index_is_reused_until_documents_change(kb, docs, tmp_path, monkeypatch)
 
 def test_empty_folder(tmp_path):
     kb = KnowledgeBase.build(tmp_path / "none", tmp_path / "index", BagOfWords())
-    assert "No documentation" in kb.search("anything")
+    assert kb.search("anything") == [] and "No documentation" in kb.list_documents()
 
 
 def reply(*parts, finish="STOP"):
@@ -179,3 +180,28 @@ def test_wrong_argument_type_is_reported_to_model(kb):
     agent = RagAgent(kb, fake_client(call, final("ok")))
     list(agent.ask("hi"))
     assert "error" in tool_response(agent).response and escalations.read_all() == []
+
+
+def test_answer_lists_only_the_passages_it_cites(kb):
+    call = tool_call("search_documents", {"query": "Refunds", "k": 3})
+    agent = RagAgent(kb, fake_client(call, final("14 days [1]. Unknown [99].")))
+    (references,) = [value for kind, value in agent.ask("Refund?") if kind == "references"]
+    assert [r.number for r in references] == [1]
+    assert references[0].text and references[0].source in kb.sections
+
+
+def test_reference_numbers_are_stable_across_questions(kb):
+    read = {"source": "billing_faq.md", "section": "Refunds"}
+    agent = RagAgent(kb, fake_client(
+        tool_call("read_section", read), final("a [1]"), tool_call("read_section", read), final("b [1]")))
+    first = list(agent.ask("one"))[-1][1]
+    second = list(agent.ask("two"))[-1][1]
+    assert first == second and len(agent.references) == 1
+
+
+def test_general_answer_has_no_references(kb):
+    assert list(RagAgent(kb, fake_client(final("Paris"))).ask("Capital of France?"))[-1] == ("references", [])
+
+
+def test_code_is_not_mistaken_for_a_citation():
+    assert cited_numbers("Yes [2][1], see [3, 2]. `a[7]`\n```\nb[8]\n```") == [2, 1, 3]

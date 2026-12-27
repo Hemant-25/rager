@@ -12,6 +12,10 @@ SUPPORT_CONTACT = os.environ.get("SUPPORT_CONTACT") or "our support team"
 DOCS_DIR = ROOT / "docs"
 INDEX_DIR = ROOT / ".index"
 ESCALATIONS_FILE = ROOT / "escalations.jsonl"
+REMOVED_DIR = ROOT / ".removed"
+
+# Hides the documentation controls, for the page customers see.
+CHAT_ONLY = os.environ.get("CHAT_ONLY", "").lower() in ("1", "true", "yes")
 
 MODEL = "gemini-3.8-flash"
 THINKING_LEVEL = "medium"  # low | medium | high
