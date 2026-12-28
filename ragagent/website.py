@@ -17,7 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from . import config
-from .loaders import load_sections, source_marker
+from .loaders import link_file, load_sections, source_marker
 
 USER_AGENT = "rager-docs-importer"
 DELAY_SECONDS = 0.2          # pause between requests, to be polite to the site
@@ -172,6 +172,20 @@ def import_pages(
             skipped.append(url)
         progress(number, len(urls))
     return saved, skipped
+
+
+def import_one(url: str, docs_dir: Path = config.DOCS_DIR) -> bool:
+    """Import a single web page, or a PDF that the address points to."""
+    site = Site(url)
+    body = site.get(site.start)
+    if body and body.startswith(b"%PDF-"):
+        path = _file_for(site.start, Path(docs_dir))
+        path = path.with_name(re.sub(r"(?i)\.pdf$", "", path.stem) + ".pdf")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+        link_file(path).write_text(site.start)
+        return True
+    return import_pages([site.start], docs_dir)[0] == 1
 
 
 def main() -> None:

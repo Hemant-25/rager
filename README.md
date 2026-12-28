@@ -1,10 +1,18 @@
 # Rager: customer support agent
 
-Give it your technical or non-technical documentation and it answers customer questions from it.
-Gemini searches the docs, reads full sections when needed and cites its source. When the docs
-don't have the answer, it says so, points the customer to your support contact and logs the question.
+One page where you add documentation and ask anything about it. Gemini searches the docs first and
+lists the exact passages it used as references. If the docs don't cover a question, it answers from
+general knowledge and says so. Requests that need a person are logged for your team.
 
-Reads PDF, Word (`.docx`), Markdown, HTML and plain text, and can import pages from a documentation website.
+Add documentation from:
+
+| Source | How |
+|---|---|
+| Google Drive | Paste a file or folder link shared as "Anyone with the link". Docs, Sheets and Slides work too |
+| Your computer | Choose a folder, or single files |
+| Websites | Paste a page or PDF link, or import pages from the same section of the site |
+
+It reads PDF, Word (`.docx`), Markdown, HTML and plain text.
 
 ## Set up
 
@@ -23,41 +31,48 @@ To try it with fictional docs: `cp examples/* docs/` (remove them before real us
 
 ## Run
 
-| Command | For |
-|---|---|
-| `streamlit run app.py` | Customers: chat only |
-| `streamlit run admin.py --server.address localhost --server.port 8502` | Your team: add docs, see unresolved questions |
-| `python cli.py` | Testing in a terminal; shows each tool call |
+```bash
+streamlit run app.py
+```
 
-To import from a website, use the "Import a website" tab in the admin page, or:
+For the page customers see, with no documentation controls:
+
+```bash
+CHAT_ONLY=true streamlit run app.py --server.port 8502
+```
+
+`python cli.py` chats in the terminal and shows each tool call. You can also copy files straight into
+`docs/`; the page picks up changes on its own. The first run downloads the embedding model (about 90 MB).
+
+A whole section of a website can also be imported from the terminal:
 
 ```bash
 python -m ragagent.website https://docs.example.com/guide/index.html --topic "backup schedule" --limit 50
 ```
 
 It takes pages in the same folder as the address, from the site's sitemap or by following links, and
-obeys `robots.txt`. Pages are saved in `docs/web/`; delete a file there to remove it. Import again to
-refresh. Pages that only appear with JavaScript are skipped. Only import content you may use.
-
-You can also copy files straight into `docs/`. The chat picks up changes on its own. The first run
-downloads the embedding model (about 90 MB).
+obeys `robots.txt`. Import again to refresh. Documents you remove on the page are moved to `.removed/`. Pages that only appear with JavaScript are skipped. Only import content you may use.
 
 ## How it works
 
     docs/ -> sections -> chunks -> local embeddings -> saved index (.index/)
-    question -> Gemini <-> search_documents, list_documents, read_section, escalate_to_human -> cited answer
+    question -> Gemini <-> search_documents, list_documents, read_section, escalate_to_human -> answer + references
 
 - `ragagent/agent.py`: support instructions, tools and the agent loop
 - `ragagent/loaders.py`: file formats
-- `ragagent/website.py`: website import
+- `ragagent/library.py`: adding and removing documentation
+- `ragagent/drive.py`, `ragagent/website.py`: Google Drive and website import
 - `ragagent/knowledge.py`: indexing and search
 - `ragagent/config.py`: model and search settings
 
 ## Before giving it to customers
 
 - **Everything in `docs/` can reach a customer.** Leave out internal notes, prices under discussion and secrets.
-- `admin.py` has no login. Keep it on localhost.
-- `app.py` has no login or rate limit. Put it behind your own sign-in or proxy, because every question costs API usage.
+- The page only opens on this computer (`.streamlit/config.toml`) and has no login or rate limit. To share
+  it, use `CHAT_ONLY=true` behind your own sign-in, because every question costs API usage.
+- "Anyone with the link" makes a Drive file readable by anyone who gets the link. For private files, use
+  the Folder tab.
+- General-knowledge answers are labelled but can be wrong or out of date.
 - Customer questions and the passages read are sent to the Gemini API.
   **Use a paid-tier key for real customers:** Google uses free-tier content to improve its products. Unresolved questions are
   also saved in `escalations.jsonl`, which may contain personal data. Nobody is notified, so check it.

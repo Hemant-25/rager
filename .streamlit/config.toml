@@ -1,0 +1,7 @@
+[server]
+# Only this computer can open the page. It has no login, so think before changing this.
+address = "localhost"
+maxUploadSize = 200
+
+[browser]
+gatherUsageStats = false

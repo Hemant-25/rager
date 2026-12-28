@@ -25,6 +25,9 @@ def main() -> None:
             for kind, value in agent.ask(question):
                 if kind == "tool":
                     print(f"\n  [{value[0]} {value[1]}]", flush=True)
+                elif kind == "references":
+                    for ref in value:
+                        print(f"\n  [{ref.number}] {ref.title} > {ref.section}: {ref.link or ref.source}", end="")
                 else:
                     print(value, end="", flush=True)
             print()
